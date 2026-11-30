@@ -47,26 +47,40 @@ public interface BookingRepository extends JpaRepository<Booking, Long>, JpaSpec
     java.util.Optional<Booking> findByIdAndCustomerIdAndIsDeletedFalse(Long id, Long customerId);
     // ==================== BÁO CÁO THỐNG KÊ (REPORTS & ANALYTICS) ====================
 
-    /**
-     * Gộp tính tổng doanh thu (SUM) và đếm số lượng đơn (COUNT) theo từng trạng thái (GROUP BY status)
-     * chỉ trong 1 lần quét Composite Index idx_bookings_date_status.
-     * Mỗi dòng trả về Object[]: [0] = BookingStatus, [1] = Long (count), [2] = BigDecimal (revenue).
-     */
-    @Query("SELECT b.status, COUNT(b), " +
-           "COALESCE(SUM(CASE " +
-           "  WHEN b.status = com.fpms.entity.enums.BookingStatus.CANCELLED THEN COALESCE(b.depositAmount, 0) " +
-           "  ELSE (COALESCE(b.totalPitchAmount, 0) + COALESCE(b.additionalFee, 0)) END), 0) " +
+    record StatusCount(BookingStatus status, Long count) {}
+
+    record DailyCount(LocalDate date, Long count) {}
+
+    @Query("SELECT new com.fpms.repository.BookingRepository$StatusCount(b.status, COUNT(b)) " +
            "FROM Booking b " +
            "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
+           "AND b.bookingDate BETWEEN :startDate AND :endDate " +
            "GROUP BY b.status")
-    List<Object[]> getBookingStatsByStatusBetweenDates(
+    List<StatusCount> countBookingsByStatusBetweenDates(
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate);
+
+    @Query("SELECT new com.fpms.repository.BookingRepository$DailyCount(b.bookingDate, COUNT(b)) " +
+           "FROM Booking b " +
+           "WHERE b.isDeleted = false " +
+           "AND b.bookingDate BETWEEN :startDate AND :endDate " +
+           "AND b.status NOT IN (com.fpms.entity.enums.BookingStatus.CANCELLED, com.fpms.entity.enums.BookingStatus.REFUNDED) " +
+           "GROUP BY b.bookingDate")
+    List<DailyCount> getDailyBookingCountBetweenDates(
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate);
+
+    @Query("SELECT COUNT(DISTINCT b.customer.id) FROM Booking b " +
+           "WHERE b.isDeleted = false " +
+           "AND b.customer IS NOT NULL " +
+           "AND b.bookingDate BETWEEN :startDate AND :endDate " +
+           "AND b.status NOT IN (com.fpms.entity.enums.BookingStatus.CANCELLED, com.fpms.entity.enums.BookingStatus.REFUNDED)")
+    long countDistinctCustomersBetweenDates(
             @Param("startDate") LocalDate startDate,
             @Param("endDate") LocalDate endDate);
 
     /**
-     * Đếm trực tiếp số lượng khách hàng quay lại (có từ 2 đơn hợp lệ trở lên trong kỳ)
-     * ngay tại CSDL, tránh tải danh sách ID khách hàng lên bộ nhớ JVM.
+     * Đếm trực tiếp số lượng khách hàng quay lại (có từ 2 đơn hợp lệ trở lên trong kỳ) ngay tại CSDL.
      */
     @Query(value = "SELECT COUNT(*) FROM (" +
                    "    SELECT b.customer_id " +
@@ -83,93 +97,13 @@ public interface BookingRepository extends JpaRepository<Booking, Long>, JpaSpec
             @Param("startDate") LocalDate startDate,
             @Param("endDate") LocalDate endDate);
 
-    @Query("SELECT COALESCE(SUM(CASE " +
-           "  WHEN b.status = com.fpms.entity.enums.BookingStatus.CANCELLED THEN COALESCE(b.depositAmount, 0) " +
-           "  ELSE (COALESCE(b.totalPitchAmount, 0) + COALESCE(b.additionalFee, 0)) END), 0) FROM Booking b " +
-           "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "AND (b.status = com.fpms.entity.enums.BookingStatus.COMPLETED " +
-           "     OR (b.status = com.fpms.entity.enums.BookingStatus.CANCELLED AND b.depositAmount > 0))")
-    java.math.BigDecimal sumRevenueBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
-    @Query("SELECT b.status, COUNT(b) FROM Booking b " +
-           "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "GROUP BY b.status")
-    List<Object[]> countBookingsByStatusBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
-    @Query("SELECT b.bookingDate, " +
-           "COALESCE(SUM(CASE " +
-           "  WHEN b.status = com.fpms.entity.enums.BookingStatus.CANCELLED THEN COALESCE(b.depositAmount, 0) " +
-           "  ELSE (COALESCE(b.totalPitchAmount, 0) + COALESCE(b.additionalFee, 0)) END), 0), " +
-           "COUNT(b) FROM Booking b " +
-           "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "AND (b.status = com.fpms.entity.enums.BookingStatus.COMPLETED " +
-           "     OR (b.status = com.fpms.entity.enums.BookingStatus.CANCELLED AND b.depositAmount > 0)) " +
-           "GROUP BY b.bookingDate " +
-           "ORDER BY b.bookingDate ASC")
-    List<Object[]> getDailyRevenueBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
-    @Query("SELECT b.bookingDate, COUNT(b) FROM Booking b " +
-           "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "AND b.status NOT IN (BookingStatus.CANCELLED, BookingStatus.REFUNDED) " +
-           "GROUP BY b.bookingDate")
-    List<Object[]> getDailyBookingCountBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
-    @Query("SELECT pt.id, pt.name, " +
-           "COALESCE(SUM(CASE " +
-           "  WHEN b.status = com.fpms.entity.enums.BookingStatus.CANCELLED THEN COALESCE(b.depositAmount, 0) " +
-           "  ELSE (COALESCE(b.totalPitchAmount, 0) + COALESCE(b.additionalFee, 0)) END), 0), " +
-           "COUNT(b) " +
-           "FROM Booking b " +
-           "JOIN b.pitch p " +
-           "JOIN p.pitchType pt " +
-           "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "AND (b.status = com.fpms.entity.enums.BookingStatus.COMPLETED " +
-           "     OR (b.status = com.fpms.entity.enums.BookingStatus.CANCELLED AND b.depositAmount > 0)) " +
-           "GROUP BY pt.id, pt.name")
-    List<Object[]> getRevenueByPitchTypeBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
-    @Query("SELECT COUNT(DISTINCT b.customer.id) FROM Booking b " +
-           "WHERE b.isDeleted = false " +
-           "AND b.customer IS NOT NULL " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "AND b.status NOT IN (BookingStatus.CANCELLED, BookingStatus.REFUNDED)")
-    long countDistinctCustomersBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
-    @Query("SELECT b.customer.id, COUNT(b) FROM Booking b " +
-           "WHERE b.isDeleted = false " +
-           "AND b.customer IS NOT NULL " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
-           "AND b.status NOT IN (BookingStatus.CANCELLED, BookingStatus.REFUNDED) " +
-           "GROUP BY b.customer.id " +
-           "HAVING COUNT(b) >= 2")
-    List<Object[]> findRepeatCustomerIdsBetweenDates(
-            @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate);
-
     @Query("SELECT b FROM Booking b " +
            "LEFT JOIN FETCH b.customer c " +
            "JOIN FETCH b.pitch p " +
            "JOIN FETCH p.pitchType pt " +
            "JOIN FETCH b.timeSlot ts " +
            "WHERE b.isDeleted = false " +
-           "AND b.bookingDate >= :startDate AND b.bookingDate <= :endDate " +
+           "AND b.bookingDate BETWEEN :startDate AND :endDate " +
            "ORDER BY b.bookingDate DESC, b.createdAt DESC")
     List<Booking> findBookingsForReportExport(
             @Param("startDate") LocalDate startDate,
