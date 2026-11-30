@@ -25,4 +25,10 @@ public class RevenueTrendPointResponse {
 
     @Schema(description = "Số lượng đơn đặt hoàn thành trong ngày", example = "6")
     private Long bookingCount;
+
+    public RevenueTrendPointResponse(LocalDate date, BigDecimal revenue, Long bookingCount) {
+        this.date = date;
+        this.revenue = revenue != null ? revenue : BigDecimal.ZERO;
+        this.bookingCount = bookingCount != null ? bookingCount : 0L;
+    }
 }

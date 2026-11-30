@@ -9,6 +9,7 @@ import com.fpms.entity.enums.BookingStatus;
 import com.fpms.exception.AppException;
 import com.fpms.exception.ErrorCode;
 import com.fpms.repository.BookingRepository;
+import com.fpms.repository.PaymentTransactionRepository;
 import com.fpms.security.UserPrincipal;
 import com.fpms.service.AdminReportService;
 import com.fpms.service.ExcelExportService;
@@ -30,7 +31,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -44,6 +49,7 @@ public class ExcelExportServiceImpl implements ExcelExportService {
 
     private final AdminReportService adminReportService;
     private final BookingRepository bookingRepository;
+    private final PaymentTransactionRepository paymentTransactionRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -326,6 +332,9 @@ public class ExcelExportServiceImpl implements ExcelExportService {
         int startDataRow = rowIdx + 1; // 1-indexed trong công thức Excel
         int currentStt = 1;
 
+        // Nạp thực thu (tổng giao dịch SUCCESS trừ REFUND) cho tất cả đơn trong 1 query duy nhất
+        Map<Long, BigDecimal> netRevenueByBookingId = loadNetRevenueMap(bookings);
+
         for (Booking booking : bookings) {
             Row row = sheet.createRow(rowIdx++);
 
@@ -400,18 +409,11 @@ public class ExcelExportServiceImpl implements ExcelExportService {
             cRem.setCellValue(remaining);
             cRem.setCellStyle(styles.moneyStyle);
 
-            // 11: Tổng thực thu:
-            // - Đơn COMPLETED: thu đủ 100% tiền sân
-            // - Đơn CANCELLED: thu khoản cọc 30% bị phạt (không hoàn tiền)
-            // - Đơn REFUNDED hoặc khác: thực thu = 0
-            double total;
-            if (booking.getStatus() == BookingStatus.COMPLETED) {
-                total = pitchAmount;
-            } else if (booking.getStatus() == BookingStatus.CANCELLED) {
-                total = deposit;
-            } else {
-                total = 0.0;
-            }
+            // 11: Tổng thực thu thực tế từ bảng payment_transactions (SUCCESS - REFUND)
+            BigDecimal netRevenue = booking.getId() != null
+                    ? netRevenueByBookingId.getOrDefault(booking.getId(), BigDecimal.ZERO)
+                    : BigDecimal.ZERO;
+            double total = netRevenue.max(BigDecimal.ZERO).doubleValue();
             Cell cTot = row.createCell(11);
             cTot.setCellValue(total);
             cTot.setCellStyle(styles.moneyStyle);
@@ -476,6 +478,21 @@ public class ExcelExportServiceImpl implements ExcelExportService {
             int calculatedWidth = Math.max(sheet.getColumnWidth(i) + 1200, 3500);
             sheet.setColumnWidth(i, Math.min(calculatedWidth, maxColumnWidth));
         }
+    }
+
+    private Map<Long, BigDecimal> loadNetRevenueMap(List<Booking> bookings) {
+        List<Long> bookingIds = bookings.stream()
+                .map(Booking::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        if (bookingIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return paymentTransactionRepository.findNetRevenueByBookingIds(bookingIds).stream()
+                .collect(Collectors.toMap(
+                        PaymentTransactionRepository.BookingRevenue::bookingId,
+                        row -> row.revenue() != null ? row.revenue() : BigDecimal.ZERO
+                ));
     }
 
     private String formatBookingStatus(BookingStatus status) {

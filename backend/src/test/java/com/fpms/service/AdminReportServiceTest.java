@@ -8,6 +8,7 @@ import com.fpms.entity.enums.UserStatus;
 import com.fpms.exception.AppException;
 import com.fpms.exception.ErrorCode;
 import com.fpms.repository.BookingRepository;
+import com.fpms.repository.PaymentTransactionRepository;
 import com.fpms.repository.UserRepository;
 import com.fpms.service.impl.AdminReportServiceImpl;
 import org.junit.jupiter.api.DisplayName;
@@ -20,13 +21,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class AdminReportServiceTest {
@@ -35,13 +35,16 @@ class AdminReportServiceTest {
     private BookingRepository bookingRepository;
 
     @Mock
+    private PaymentTransactionRepository paymentTransactionRepository;
+
+    @Mock
     private UserRepository userRepository;
 
     @InjectMocks
     private AdminReportServiceImpl adminReportService;
 
     @Test
-    @DisplayName("getDashboardSummary: Thành công tính toán 4 chỉ số KPI và so sánh kỳ trước")
+    @DisplayName("getDashboardSummary: Thành công tính toán 4 chỉ số KPI và so sánh kỳ trước từ giao dịch thực thu")
     void getDashboardSummary_Success() {
         LocalDate startDate = LocalDate.of(2026, 8, 17);
         LocalDate endDate = LocalDate.of(2026, 8, 23); // 7 ngày
@@ -50,30 +53,33 @@ class AdminReportServiceTest {
         LocalDate prevStartDate = LocalDate.of(2026, 8, 10);
         LocalDate prevEndDate = LocalDate.of(2026, 8, 16);
 
-        // Trạng thái đơn và doanh thu kỳ này (Single-pass Aggregate): 8 COMPLETED (10tr), 2 CANCELLED -> Tổng 10 đơn
-        List<Object[]> currentStatusRows = new ArrayList<>();
-        currentStatusRows.add(new Object[]{BookingStatus.COMPLETED, 8L, BigDecimal.valueOf(10000000)});
-        currentStatusRows.add(new Object[]{BookingStatus.CANCELLED, 2L, BigDecimal.ZERO});
-        when(bookingRepository.getBookingStatsByStatusBetweenDates(startDate, endDate))
-                .thenReturn(currentStatusRows);
+        // Thực thu từ payment_transactions
+        when(paymentTransactionRepository.sumNetRevenueByBookingDateBetween(startDate, endDate))
+                .thenReturn(BigDecimal.valueOf(10000000));
+        when(paymentTransactionRepository.sumNetRevenueByBookingDateBetween(prevStartDate, prevEndDate))
+                .thenReturn(BigDecimal.valueOf(8000000));
 
-        // Trạng thái đơn và doanh thu kỳ trước: 9 COMPLETED (8tr), 1 CANCELLED -> Tổng 10 đơn
-        List<Object[]> prevStatusRows = new ArrayList<>();
-        prevStatusRows.add(new Object[]{BookingStatus.COMPLETED, 9L, BigDecimal.valueOf(8000000)});
-        prevStatusRows.add(new Object[]{BookingStatus.CANCELLED, 1L, BigDecimal.ZERO});
-        when(bookingRepository.getBookingStatsByStatusBetweenDates(prevStartDate, prevEndDate))
-                .thenReturn(prevStatusRows);
+        // Đếm trạng thái đơn kỳ hiện tại: 7 COMPLETED, 1 CONFIRMED, 2 CANCELLED -> Tổng 10 đơn
+        when(bookingRepository.countBookingsByStatusBetweenDates(startDate, endDate))
+                .thenReturn(List.of(
+                        new BookingRepository.StatusCount(BookingStatus.COMPLETED, 7L),
+                        new BookingRepository.StatusCount(BookingStatus.CONFIRMED, 1L),
+                        new BookingRepository.StatusCount(BookingStatus.CANCELLED, 2L)
+                ));
 
-        // Khách hàng mới
+        // Đếm trạng thái đơn kỳ trước: 9 COMPLETED, 1 CANCELLED -> Tổng 10 đơn
+        when(bookingRepository.countBookingsByStatusBetweenDates(prevStartDate, prevEndDate))
+                .thenReturn(List.of(
+                        new BookingRepository.StatusCount(BookingStatus.COMPLETED, 9L),
+                        new BookingRepository.StatusCount(BookingStatus.CANCELLED, 1L)
+                ));
+
+        // Khách hàng mới & tỷ lệ quay lại
         when(userRepository.countByIsDeletedFalseAndRoleRoleNameAndCreatedAtBetween(
                 eq(RoleName.ROLE_CUSTOMER), any(LocalDateTime.class), any(LocalDateTime.class)))
                 .thenReturn(15L);
-
-        // Tỷ lệ khách quay lại
-        when(bookingRepository.countDistinctCustomersBetweenDates(startDate, endDate))
-                .thenReturn(10L);
-        when(bookingRepository.countRepeatCustomersBetweenDates(startDate, endDate))
-                .thenReturn(2L);
+        when(bookingRepository.countDistinctCustomersBetweenDates(startDate, endDate)).thenReturn(10L);
+        when(bookingRepository.countRepeatCustomersBetweenDates(startDate, endDate)).thenReturn(2L);
 
         DashboardSummaryResponse response = adminReportService.getDashboardSummary(request);
 
@@ -83,14 +89,15 @@ class AdminReportServiceTest {
         assertEquals(25.0, response.getRevenueGrowthRate()); // (10tr - 8tr) / 8tr * 100 = 25%
 
         assertEquals(10L, response.getTotalBookings());
-        assertEquals(8L, response.getCompletedBookings());
+        assertEquals(7L, response.getCompletedBookings());
+        assertEquals(1L, response.getConfirmedBookings());
         assertEquals(2L, response.getCancelledBookings());
-        assertEquals(20.0, response.getCancellationRate()); // 2 / 10 = 20%
-        assertEquals(10.0, response.getPreviousCancellationRate()); // 1 / 10 = 10%
+        assertEquals(20.0, response.getCancellationRate());
+        assertEquals(10.0, response.getPreviousCancellationRate());
         assertEquals(10.0, response.getCancellationRateDiff());
 
         assertEquals(15L, response.getNewCustomersCount());
-        assertEquals(20.0, response.getRepeatCustomerRate()); // 2 / 10 = 20%
+        assertEquals(20.0, response.getRepeatCustomerRate());
     }
 
     @Test
@@ -112,25 +119,28 @@ class AdminReportServiceTest {
         LocalDate endDate = LocalDate.of(2026, 8, 19);   // Thứ 4 (3 ngày)
         ReportFilterRequest request = new ReportFilterRequest(startDate, endDate);
 
-        // Giả sử chỉ có ngày 17 và ngày 19 có đơn, ngày 18 không có
-        List<Object[]> rows = new ArrayList<>();
-        rows.add(new Object[]{LocalDate.of(2026, 8, 17), BigDecimal.valueOf(1500000), 2L});
-        rows.add(new Object[]{LocalDate.of(2026, 8, 19), BigDecimal.valueOf(3000000), 4L});
-        when(bookingRepository.getDailyRevenueBetweenDates(startDate, endDate)).thenReturn(rows);
+        when(paymentTransactionRepository.findDailyNetRevenueByBookingDateBetween(startDate, endDate))
+                .thenReturn(List.of(
+                        new RevenueTrendPointResponse(LocalDate.of(2026, 8, 17), BigDecimal.valueOf(1500000), 2L),
+                        new RevenueTrendPointResponse(LocalDate.of(2026, 8, 19), BigDecimal.valueOf(3000000), 4L)
+                ));
 
         List<RevenueTrendPointResponse> trend = adminReportService.getRevenueTrend(request);
 
         assertEquals(3, trend.size());
         assertEquals(LocalDate.of(2026, 8, 17), trend.get(0).getDate());
+        assertEquals("Thứ 2", trend.get(0).getDayName());
         assertEquals(BigDecimal.valueOf(1500000), trend.get(0).getRevenue());
         assertEquals(2L, trend.get(0).getBookingCount());
 
         // Ngày 18 được tự động bù 0
         assertEquals(LocalDate.of(2026, 8, 18), trend.get(1).getDate());
+        assertEquals("Thứ 3", trend.get(1).getDayName());
         assertEquals(BigDecimal.ZERO, trend.get(1).getRevenue());
         assertEquals(0L, trend.get(1).getBookingCount());
 
         assertEquals(LocalDate.of(2026, 8, 19), trend.get(2).getDate());
+        assertEquals("Thứ 4", trend.get(2).getDayName());
         assertEquals(BigDecimal.valueOf(3000000), trend.get(2).getRevenue());
     }
 
@@ -141,10 +151,11 @@ class AdminReportServiceTest {
         LocalDate endDate = LocalDate.of(2026, 8, 23);
         ReportFilterRequest request = new ReportFilterRequest(startDate, endDate);
 
-        List<Object[]> rows = new ArrayList<>();
-        rows.add(new Object[]{LocalDate.of(2026, 8, 17), 5L}); // Thứ 2
-        rows.add(new Object[]{LocalDate.of(2026, 8, 21), 8L}); // Thứ 6
-        when(bookingRepository.getDailyBookingCountBetweenDates(startDate, endDate)).thenReturn(rows);
+        when(bookingRepository.getDailyBookingCountBetweenDates(startDate, endDate))
+                .thenReturn(List.of(
+                        new BookingRepository.DailyCount(LocalDate.of(2026, 8, 17), 5L), // Thứ 2
+                        new BookingRepository.DailyCount(LocalDate.of(2026, 8, 21), 8L)  // Thứ 6
+                ));
 
         List<BookingFrequencyResponse> frequency = adminReportService.getBookingFrequency(request);
 
@@ -170,10 +181,11 @@ class AdminReportServiceTest {
         LocalDate endDate = LocalDate.of(2026, 8, 23);
         ReportFilterRequest request = new ReportFilterRequest(startDate, endDate);
 
-        List<Object[]> rows = new ArrayList<>();
-        rows.add(new Object[]{1L, "Sân 5 người", BigDecimal.valueOf(60000000), 50L});
-        rows.add(new Object[]{2L, "Sân 7 người", BigDecimal.valueOf(40000000), 20L});
-        when(bookingRepository.getRevenueByPitchTypeBetweenDates(startDate, endDate)).thenReturn(rows);
+        when(paymentTransactionRepository.findNetRevenueByPitchTypeAndBookingDateBetween(startDate, endDate))
+                .thenReturn(List.of(
+                        new RevenueByPitchTypeResponse(1L, "Sân 5 người", BigDecimal.valueOf(60000000), 50L),
+                        new RevenueByPitchTypeResponse(2L, "Sân 7 người", BigDecimal.valueOf(40000000), 20L)
+                ));
 
         List<RevenueByPitchTypeResponse> pitchTypeStats = adminReportService.getRevenueByPitchType(request);
 

@@ -9,6 +9,7 @@ import com.fpms.entity.enums.BookingStatus;
 import com.fpms.exception.AppException;
 import com.fpms.exception.ErrorCode;
 import com.fpms.repository.BookingRepository;
+import com.fpms.repository.PaymentTransactionRepository;
 import com.fpms.security.UserPrincipal;
 import com.fpms.service.AdminReportService;
 import com.fpms.service.impl.ExcelExportServiceImpl;
@@ -44,6 +45,9 @@ class ExcelExportServiceTest {
 
     @Mock
     private BookingRepository bookingRepository;
+
+    @Mock
+    private PaymentTransactionRepository paymentTransactionRepository;
 
     @InjectMocks
     private ExcelExportServiceImpl excelExportService;
@@ -130,12 +134,15 @@ class ExcelExportServiceTest {
                 .additionalFee(BigDecimal.valueOf(20000))
                 .status(BookingStatus.COMPLETED)
                 .build();
+        mockBooking.setId(1L);
 
         when(adminReportService.getDashboardSummary(validFilterRequest)).thenReturn(mockSummary);
         when(adminReportService.getRevenueByPitchType(validFilterRequest)).thenReturn(mockPitchTypes);
         when(adminReportService.getBookingFrequency(validFilterRequest)).thenReturn(mockFrequencies);
         when(bookingRepository.findBookingsForReportExport(validFilterRequest.getStartDate(), validFilterRequest.getEndDate()))
                 .thenReturn(List.of(mockBooking));
+        when(paymentTransactionRepository.findNetRevenueByBookingIds(List.of(1L)))
+                .thenReturn(List.of(new PaymentTransactionRepository.BookingRevenue(1L, BigDecimal.valueOf(300000))));
 
         // When
         byte[] excelBytes = excelExportService.exportRevenueReport(validFilterRequest, testAdmin);
