@@ -27,4 +27,11 @@ public class RevenueByPitchTypeResponse {
 
     @Schema(description = "Tổng số ca đặt thành công của loại sân này", example = "70")
     private Long bookingCount;
+
+    public RevenueByPitchTypeResponse(Long pitchTypeId, String pitchTypeName, BigDecimal revenue, Long bookingCount) {
+        this.pitchTypeId = pitchTypeId;
+        this.pitchTypeName = pitchTypeName;
+        this.revenue = revenue != null ? revenue : BigDecimal.ZERO;
+        this.bookingCount = bookingCount != null ? bookingCount : 0L;
+    }
 }

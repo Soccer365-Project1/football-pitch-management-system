@@ -7,6 +7,7 @@ import com.fpms.dto.response.report.RevenueByPitchTypeResponse;
 import com.fpms.dto.response.report.RevenueTrendPointResponse;
 import com.fpms.entity.*;
 import com.fpms.entity.enums.AuthProvider;
+import com.fpms.entity.enums.PaymentMethodCode;
 import com.fpms.entity.enums.RoleName;
 import com.fpms.entity.enums.UserStatus;
 import com.fpms.repository.*;
@@ -74,6 +75,9 @@ class AdminDashboardPerformanceIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private PaymentMethodRepository paymentMethodRepository;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -175,9 +179,61 @@ class AdminDashboardPerformanceIntegrationTest extends BaseIntegrationTest {
             customerIds.add(cust.getId());
         }
 
-        // 6. Xoá dữ liệu đơn hàng test cũ nếu có và nạp 1.000 đơn hàng mẫu bằng Batch SQL
+        // 6. Xoá dữ liệu đơn hàng test cũ nếu có và nạp 1.000 đơn hàng + giao dịch mẫu bằng Batch SQL
+        jdbcTemplate.update("DELETE FROM payment_transactions WHERE booking_id IN (SELECT id FROM bookings WHERE booking_code LIKE 'BK-P208-%')");
         jdbcTemplate.update("DELETE FROM bookings WHERE booking_code LIKE 'BK-P208-%'");
         seedSampleBookings(SAMPLE_BOOKINGS_COUNT);
+        seedSampleTransactions();
+    }
+
+    private void seedSampleTransactions() {
+        PaymentMethod vnpayMethod = paymentMethodRepository.findByCode(PaymentMethodCode.VNPAY)
+                .orElseGet(() -> paymentMethodRepository.save(PaymentMethod.builder()
+                        .code(PaymentMethodCode.VNPAY)
+                        .name("VNPAY Benchmark")
+                        .isActive(true)
+                        .displayOrder(1)
+                        .build()));
+        Long methodId = vnpayMethod.getId();
+
+        // Đơn COMPLETED: thu đủ 100% (tiền sân + phụ phí)
+        jdbcTemplate.update("""
+            INSERT INTO payment_transactions (transaction_code, booking_id, payment_method_id, amount, payment_type, status, created_at)
+            SELECT 'TXN-FULL-' || booking_code, id, ?, total_pitch_amount + additional_fee, 'FULL_PAYMENT', 'SUCCESS', created_at
+            FROM bookings
+            WHERE booking_code LIKE 'BK-P208-%' AND status = 'COMPLETED'
+        """, methodId);
+
+        // Đơn CONFIRMED: đã cọc 30%
+        jdbcTemplate.update("""
+            INSERT INTO payment_transactions (transaction_code, booking_id, payment_method_id, amount, payment_type, status, created_at)
+            SELECT 'TXN-DEP-' || booking_code, id, ?, deposit_amount, 'DEPOSIT_30', 'SUCCESS', created_at
+            FROM bookings
+            WHERE booking_code LIKE 'BK-P208-%' AND status = 'CONFIRMED'
+        """, methodId);
+
+        // Đơn CANCELLED: 50% phạt cọc (SUCCESS), 50% thanh toán lỗi chưa cọc (FAILED -> không tính doanh thu)
+        jdbcTemplate.update("""
+            INSERT INTO payment_transactions (transaction_code, booking_id, payment_method_id, amount, payment_type, status, created_at)
+            SELECT 'TXN-CANC-' || booking_code, id, ?, deposit_amount, 'DEPOSIT_30',
+                   CASE WHEN id % 2 = 0 THEN 'SUCCESS' ELSE 'FAILED' END, created_at
+            FROM bookings
+            WHERE booking_code LIKE 'BK-P208-%' AND status = 'CANCELLED'
+        """, methodId);
+
+        // Đơn REFUNDED: đã cọc 30% (SUCCESS) và đã hoàn tiền (REFUND SUCCESS -> thực thu = 0)
+        jdbcTemplate.update("""
+            INSERT INTO payment_transactions (transaction_code, booking_id, payment_method_id, amount, payment_type, status, created_at)
+            SELECT 'TXN-RDEP-' || booking_code, id, ?, deposit_amount, 'DEPOSIT_30', 'SUCCESS', created_at
+            FROM bookings
+            WHERE booking_code LIKE 'BK-P208-%' AND status = 'REFUNDED'
+        """, methodId);
+        jdbcTemplate.update("""
+            INSERT INTO payment_transactions (transaction_code, booking_id, payment_method_id, amount, payment_type, status, created_at)
+            SELECT 'TXN-REF-' || booking_code, id, ?, deposit_amount, 'REFUND', 'SUCCESS', created_at
+            FROM bookings
+            WHERE booking_code LIKE 'BK-P208-%' AND status = 'REFUNDED'
+        """, methodId);
     }
 
     private void seedSampleBookings(int count) {
