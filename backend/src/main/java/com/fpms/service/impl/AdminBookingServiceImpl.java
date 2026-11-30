@@ -380,7 +380,7 @@ public class AdminBookingServiceImpl implements AdminBookingService {
     }
 
     private String generateTransactionCode(String prefix) {
-        return prefix + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        return prefix + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     }
 
     private Pitch getActivePitch(Long pitchId) {
